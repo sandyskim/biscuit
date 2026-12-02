@@ -428,12 +428,6 @@ ggplot2::ggsave(file.path(figure_dir, "gene-guide-intervals.pdf"),
 
 ##### Additional summary interval plots
 
-These functions retain their historical names for compatibility, but now
-use summary tables only. They do not draw violins or estimate posterior
-densities. All intervals are 90% equal-tailed credible intervals. The
-two effect plots retain the natural-log scale; efficiency stays on its
-original scale.
-
 ``` r
 plot_eff_violin_gene(biscuit_fit, "Zc3h12a")
 ```
