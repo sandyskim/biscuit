@@ -97,8 +97,7 @@ space. Use `resume_biscuit(output_dir, save_samples = FALSE)` to restart
 postprocessing without sampling again or writing a duplicate merged
 posterior CSV.
 
-The independent summary-only plots are `plot_eff_violin_gene()`,
-`plot_mu_beta1()`, `plot_mu_beta1_density()`, `plot_gene_rope()`,
-`plot_gene_effect_intervals()`, `plot_guide_effect_density()`, and
-`plot_gene_guide_intervals(fit, gene_name)`. They do not load posterior
+The independent summary-only plots are `plot_gene_rope()`,
+`plot_gene_effect_intervals()`, `plot_guide_effect_density()`,
+`plot_gene_guide_intervals(fit, gene_name)` and `plot_eff_violin_gene()`, `plot_mu_beta1()`, and `plot_mu_beta1_density()`. They do not load posterior
 draws.
