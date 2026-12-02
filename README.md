@@ -88,11 +88,6 @@ Guide results (`fit$results$beta1`) retain their existing zero-centered
 `lfsr`, so their new `lfsr_zero` columns are equal to the existing LFSR
 columns.
 
-`p_rope` is the posterior probability inside the NTC-calibrated region
-of practical equivalence (ROPE), not a p-value. It is unavailable when
-no ROPE width is defined. Zero estimated probabilities across finite
-draws do not imply certainty.
-
 ## Memory and saved files
 
 Posterior summaries include all model variables, processed in bounded
@@ -103,12 +98,7 @@ postprocessing without sampling again or writing a duplicate merged
 posterior CSV.
 
 The independent summary-only plots are `plot_gene_rope()`,
-`plot_gene_effect_intervals()`, `plot_guide_effect_density()`, and
-`plot_gene_guide_intervals(fit, gene_name)`. They do not load posterior
+`plot_gene_effect_intervals()`, `plot_guide_effect_density()`,
+`plot_gene_guide_intervals(fit, gene_name)` and `plot_eff_violin_gene()`, `plot_mu_beta1()`,
+and `plot_mu_beta1_density()`. They do not load posterior
 draws.
-
-The historical functions `plot_eff_violin_gene()`, `plot_mu_beta1()`,
-and `plot_mu_beta1_density()` also use summaries only. They now show
-means and 90% credible intervals rather than posterior density shapes;
-their names and arguments are retained for compatibility. The efficiency
-plot requires `results$eff`; effect plots retain the natural-log scale.
