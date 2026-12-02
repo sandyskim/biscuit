@@ -1,500 +1,257 @@
-##### quality control plots #####
-
-#' plot distribution of log2 (optional: normalized) counts per sample
-#'
-#' @param dough dough object with $data$counts
-#' @param normalized logical indicating whether to normalize counts or not
-#' @return p ggplot object
+#' Plot guide efficiency means and credible intervals for one gene
+#' @param biscuit Biscuit object with annotated summary tables in \code{$results}.
+#' @param gene_name Target gene identifier.
+#' @return A ggplot object.
+#' @details Uses mean, q5, and q95 from the eff summary to display 90 percent
+#'   equal-tailed credible intervals on the original efficiency scale.
+#'   The historical function name is retained; no violins or draws are used.
 #' @export
-plot_counts_violin <- function(dough, normalize = TRUE) {
-  if (is.null(dough$data$counts))
-    stop("no counts found")
-
-  if (normalize) {
-    norm_counts <- normalize_counts(dough)
-    counts <- as.data.frame(norm_counts)
-    title <- "distribution of log-normalized counts per sample"
-    ylabel <- "log(normalized counts + 1)"
-  }
-  else {
-    counts <- as.data.frame(dough$data$counts)
-    title <- "distribution of log counts per sample"
-    ylabel <- "log(counts + 1)"
-  }
-
-  if (all(grepl("^V[0-9]+$", colnames(counts)))) {
-    colnames(counts) <- as.character(seq_len(ncol(counts)))
-  }
-
-  counts$guide <- rownames(counts)
-  counts <- pivot_longer(counts,-guide, names_to = "sample", values_to = "counts")
-  p <- ggplot(counts, aes(
-      x = sample,
-      y = log2(counts + 1),
-      fill = sample
-    )) +
-    geom_violin(trim = FALSE, alpha = 0.5) +
-    geom_boxplot(width = 0.1, outlier.size = 0.5) +
-    theme_minimal() +
-    theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
-    labs(title = title, y = ylabel)
-
-  return(p)
+plot_eff_violin_gene <- function(biscuit, gene_name) {
+  x <- plot_summary_data(biscuit, "eff", c("gene", "sgRNA", "mean", "q5", "q95"), "ln")
+  x <- plot_target_guides(x, gene_name)
+  x$sgRNA <- factor(x$sgRNA, levels = rev(sort(x$sgRNA)))
+  ggplot2::ggplot(x, ggplot2::aes(mean, sgRNA)) +
+    ggplot2::geom_vline(xintercept = 1, linetype = "dashed", color = "#A6AFBA") +
+    ggplot2::geom_segment(ggplot2::aes(x = q5, xend = q95, yend = sgRNA),
+                          color = "#126D82", linewidth = 1) +
+    ggplot2::geom_point(color = "#126D82", size = 2.5) + summary_plot_theme() +
+    ggplot2::labs(x = "Guide efficiency (within-gene mean one)", y = NULL,
+      title = paste0(gene_name, ": guide efficiencies"),
+      subtitle = "Posterior means and 90% credible intervals; reference at one")
 }
 
-#' plot histogram of read counts per sample
-#'
-#' @param dough dough object with $data$counts
-#' @param normalize logical indicating whether to normalize counts or not
-#' @return p ggplot object
+#' Plot a gene credible interval alongside guide means
+#' @inheritParams plot_eff_violin_gene
+#' @param p_rope_threshold ROPE probability threshold for highlighting the gene.
+#' @return A ggplot object.
+#' @details Uses summary tables only. Displays the gene mean and 90 percent
+#'   equal-tailed credible interval, with guide means on separate rows.
+#'   Guide uncertainty is not displayed. Effects retain the natural-log scale.
 #' @export
-plot_counts_density <- function(dough, normalize = TRUE) {
-  if (is.null(dough$data$counts))
-    stop("no counts found")
-
-  if (normalize) {
-    norm_counts <- normalize_counts(dough)
-    counts <- as.data.frame(norm_counts)
-    title <- "distribution of log-normalized counts per sample"
-    xlabel <- "log2(normalized counts + 1)"
-  } else {
-    counts <- as.data.frame(dough$data$counts)
-    title <- "distribution of log counts per sample"
-    xlabel <- "log2(counts + 1)"
-  }
-
-  if (all(grepl("^V[0-9]+$", colnames(counts)))) {
-    colnames(counts) <- as.character(seq_len(ncol(counts)))
-  }
-
-  counts$guide <- rownames(counts)
-  counts <- pivot_longer(counts,-guide, names_to = "sample", values_to = "count")
-
-  p <- ggplot(counts, aes(x = log2(count + 1), fill = sample)) +
-    geom_density(alpha = 0.5) +
-    labs(title = title, x = xlabel, y = "density") +
-    theme_minimal()
-
-  return(p)
+plot_mu_beta1 <- function(biscuit, gene_name, p_rope_threshold = 0.05) {
+  g <- plot_summary_data(biscuit, "mu", c("gene", "mean", "q5", "q95", "p_rope"), "ln")
+  v <- plot_summary_data(biscuit, "beta1", c("gene", "sgRNA", "mean"), "ln")
+  v <- plot_target_guides(v, gene_name)
+  g <- g[!is.na(g$gene) & g$gene == gene_name, , drop = FALSE]
+  if (nrow(g) != 1L) stop("Target gene not found or ambiguous.")
+  group <- plot_rope_group(g$p_rope, p_rope_threshold)
+  color <- c("Other genes" = "#AAB2BC", "Below ROPE threshold" = "#126D82",
+             "ROPE unavailable" = "#69737D")[[as.character(group)]]
+  x <- data.frame(mean = c(g$mean, v$mean),
+    effect_type = c("Gene", rep("Guide", nrow(v))),
+    row = factor(seq_len(nrow(v) + 1L), levels = rev(seq_len(nrow(v) + 1L))))
+  labels <- stats::setNames(c("Gene effect", as.character(v$sgRNA)), seq_len(nrow(x)))
+  interval <- x[1L, , drop = FALSE]
+  interval$q5 <- g$q5
+  interval$q95 <- g$q95
+  ggplot2::ggplot(x, ggplot2::aes(mean, row, color = effect_type)) +
+    ggplot2::geom_vline(xintercept = g$mean, linetype = "dashed", color = "#A6AFBA") +
+    ggplot2::geom_segment(data = interval,
+      ggplot2::aes(x = q5, xend = q95, yend = row), linewidth = 1) +
+    ggplot2::geom_point(ggplot2::aes(shape = effect_type), size = 2.5) +
+    ggplot2::scale_color_manual(values = c(Gene = color, Guide = "#C86B23")) +
+    ggplot2::scale_shape_manual(values = c(Gene = 18, Guide = 16)) +
+    ggplot2::scale_y_discrete(labels = labels) + summary_plot_theme() +
+    ggplot2::labs(x = "Effect (ln scale)", y = NULL,
+      title = paste0(gene_name, ": gene interval and guide means"),
+      subtitle = "Gene: 90% credible interval; guides: means only",
+      caption = paste0(as.character(group), "; ROPE probability threshold: ", p_rope_threshold))
 }
 
-#' plot sample correlation
-#'
-#' @param dough dough object with $counts
-#' @return p ggplot object
+#' Plot gene and guide means with credible intervals
+#' @inheritParams plot_eff_violin_gene
+#' @return A ggplot object.
+#' @details Summary-only equivalent of \code{plot_gene_guide_intervals} with
+#'   \code{scale = "ln"}. The historical name is retained; no density is
+#'   estimated. Displays 90 percent equal-tailed credible intervals.
 #' @export
-plot_sample_correlation <- function(dough) {
-  if (is.null(dough$data$counts))
-    stop("no counts found")
-
-  norm_counts <- normalize_counts(dough)
-  log_norm <- log2(norm_counts + 1)
-  corr <- cor(norm_counts, method = "pearson")
-  p <- pheatmap(corr, main = 'sample-wise log-normalized counts correlation')
-
-  return(p)
+plot_mu_beta1_density <- function(biscuit, gene_name) {
+  plot_gene_guide_intervals(biscuit, gene_name, scale = "ln")
 }
 
-#' plot moment estimated dispersion
-#'
-#' @param dough dough object with $data$counts
-#' @return p ggplot object
-#' @export
-plot_dispersion <- function(dough) {
-  if (is.null(dough$data$counts))
-    stop("no counts found in dough$data$counts")
-
-  counts <- as.matrix(dough$data$counts)
-
-  # calculate mean and variance per guide
-  guide_means <- rowMeans(counts)
-  guide_vars  <- matrixStats::rowVars(counts)
-
-  # method-of-moments NB dispersion
-  # phi = (variance - mean) / mean^2
-  phi_est <- pmax(((guide_vars - guide_means) / guide_means^2), 0)  # avoid negatives
-
-  df <- data.frame(
-    mean_count = guide_means,
-    phi = phi_est,
-    guide = dough$data$row_data$sgRNA,
-    gene = dough$data$row_data$gene
-  )
-
-  # plot phi vs mean count
-  p <- ggplot(df, aes(x = mean_count, y = phi)) +
-    geom_point(alpha = 0.5) +
-    scale_x_log10() +  # log scale for counts
-    scale_y_log10() +  # log scale for dispersion
-    theme_minimal() +
-    xlab("mean counts per guide (log scale)") +
-    ylab("estimated dispersion (log scale)") +
-    ggtitle("method-of-moments estimate dispersion per guide")
-
-  return(p)
+plot_target_guides <- function(x, gene_name) {
+  if (length(gene_name) != 1L || is.na(gene_name)) stop("Supply one gene_name.")
+  x <- x[!is.na(x$gene) & x$gene == gene_name, , drop = FALSE]
+  if (!nrow(x)) stop("Target gene not found in guide summaries.")
+  if (anyNA(x$sgRNA) || anyDuplicated(x$sgRNA))
+    stop("Guide identifiers must be nonmissing and unique.")
+  x
 }
 
-#' plot MA of guides using empirical estimates (treatment vs control)
-#'
-#' @param dough dough object with $data$counts
-#' @return p ggplot object
-#' @export
-plot_count_logfc <- function(dough) {
-  if (is.null(dough$data$counts))
-    stop("no counts found")
-
-  sample_design <- dough$data$col_data$design
-  guide_names <- dough$data$row_data$sgRNA
-
-  if (is.null(sample_design)) {
-    stop("col_data must have a 'sample_design' vector with values 'control' and 'treatment'")
-  }
-
-  # get sample indices
-  control_samples <- which(sample_design == "control")
-  treatment_samples <- which(sample_design == "treatment")
-
-  if (length(control_samples) == 0 |
-      length(treatment_samples) == 0) {
-    stop("need both control and treatment samples in sample design")
-  }
-
-  # log-normalized counts with pseudocount
-  norm_counts <- normalize_counts(dough)
-  norm_counts <- log2(norm_counts + 1)
-
-  # average across replicates
-  control_mean <- rowMeans(norm_counts[, control_samples, drop = FALSE])
-  treatment_mean <- rowMeans(norm_counts[, treatment_samples, drop = FALSE])
-
-  # calculate log fold change
-  logFC <- treatment_mean - control_mean
-  mean_abundance <- (treatment_mean + control_mean) / 2
-
-  ma <- data.frame(mean_abundance, logFC, guide = guide_names)
-
-  p <- ggplot(ma, aes(x = mean_abundance, y = logFC)) +
-    geom_point(alpha = 0.5) +
-    geom_hline(yintercept = 0, linetype = "dashed") +
-    theme_minimal() +
-    xlab("mean log2 normalized counts") +
-    ylab("log2 fold change (treatment vs control)") +
-    ggtitle("empirical guide log fold change vs abundance")
-
-  return(p)
+# Summary-only plots: no posterior CSVs or draw matrices are loaded.
+plot_summary_data <- function(biscuit, parameter, columns, scale) {
+  x <- biscuit$results[[parameter]]
+  if (is.null(x) || !nrow(x) || !all(columns %in% names(x)))
+    stop("Missing ", parameter, " results or required columns: ", paste(columns, collapse = ", "))
+  x <- as.data.frame(x[, columns, drop = FALSE])
+  numeric_columns <- intersect(c("mean", "q5", "q95"), columns)
+  if (any(vapply(x[numeric_columns], function(z) !is.numeric(z) || any(!is.finite(z)), logical(1))))
+    stop("Effect summaries must be finite numeric values.")
+  if (all(c("q5", "q95") %in% columns) && any(x$q5 > x$q95))
+    stop("Lower interval bounds must not exceed upper bounds.")
+  divisor <- if (scale == "log2") log(2) else 1
+  x[numeric_columns] <- lapply(x[numeric_columns], function(z) z / divisor)
+  x
 }
 
-#' plot density of empirical logFC of guides, startified by non-targeting and targeting guides
-#'
-#' @param dough dough object with $data$counts
-#' @return p ggplot object
-#' @export
-plot_logfc_density <- function(dough) {
-  if (is.null(dough$data$counts))
-    stop("no counts found")
-
-  sample_design <- dough$data$col_data$design
-  row_data <- dough$data$row_data
-
-  # sample indices
-  control_samples <- which(sample_design == "control")
-  treatment_samples <- which(sample_design == "treatment")
-  if (length(control_samples) == 0 || length(treatment_samples) == 0)
-    stop("need both control and treatment samples in sample design")
-
-  # log-normalized counts with pseudocount
-  norm_counts <- normalize_counts(dough)
-  norm_counts <- log2(norm_counts + 1)
-
-  # calculate logFC
-  control_mean <- rowMeans(norm_counts[, control_samples, drop = FALSE])
-  treatment_mean <- rowMeans(norm_counts[, treatment_samples, drop = FALSE])
-  logFC <- treatment_mean - control_mean
-
-  # guide type
-  guide_type <- ifelse(row_data$sgRNA %in% dough$data$controls$guide,
-                       'non-targeting', 'targeting')
-
-  df <- data.frame(logFC = logFC, type = guide_type)
-
-  # density plot
-  p <- ggplot(df, aes(x = logFC, fill = type)) +
-    geom_density(alpha = 0.5) +
-    theme_minimal() +
-    xlab("log2 fold change (treatment vs control)") +
-    ylab("density") +
-    ggtitle("density of logFC for targeting vs non-targeting control guides")
-
-  return(p)
+plot_rope_group <- function(probability, threshold) {
+  if (length(threshold) != 1L || !is.finite(threshold) || threshold <= 0 || threshold >= 1)
+    stop("p_rope_threshold must be between zero and one.")
+  if (!is.numeric(probability) || any(!is.na(probability) &
+      (!is.finite(probability) | probability < 0 | probability > 1)))
+    stop("ROPE probabilities must be between zero and one, or NA.")
+  factor(ifelse(is.na(probability), "ROPE unavailable",
+                ifelse(probability < threshold, "Below ROPE threshold", "Other genes")),
+         levels = c("Other genes", "Below ROPE threshold", "ROPE unavailable"))
 }
 
-
-#' plot histogram of number of guides per gene
-#'
-#' @param dough dough object with $data$row_data
-#' @return ggplot object
-#' @export
-plot_guides_per_gene <- function(dough) {
-  if (is.null(dough$data$row_data))
-    stop("no guide-to-gene mapping found")
-
-  guides <- as.data.frame(dough$data$row_data)
-
-  # filter out non-targeting guides if ntc exists
-  if (!is.null(dough$data$controls)) {
-    guides <- guides[!guides$sgRNA %in% dough$data$controls$guide, , drop = FALSE]
-  }
-
-  guides_per_gene <- as.data.frame(table(guides$gene))
-  colnames(guides_per_gene) <- c("gene", "n_guides")
-
-  p <- ggplot(guides_per_gene, aes(x = n_guides)) +
-    geom_histogram(binwidth = 1) +
-    labs(title = "distribution of guides per gene",
-         x = "# guides per gene",
-         y = "# genes") +
-    theme_minimal()
-
-  return(p)
+summary_plot_theme <- function() {
+  ggplot2::theme_minimal(base_size = 12) +
+    ggplot2::theme(panel.grid.minor = ggplot2::element_blank(),
+      plot.title = ggplot2::element_text(face = "bold"),
+      legend.position = "bottom", legend.title = ggplot2::element_blank())
 }
 
-##### fit analysis plots #####
-
-#' plot densities of targeting vs non-targeting guide log fold changes
-#'
-#' @param biscuit a fitted biscuit object with $results, $data
-#' @return p ggplot object
-#' @export
-plot_guide_density <- function(biscuit) {
-  if (is.null(biscuit$results$beta1))
-    stop("no beta1 results found")
-
-  # annotate sgRNAs as targeting or non-targeting
-  beta1_summary <- biscuit$results$beta1 %>%
-    mutate(control = if (!is.null(biscuit$data$controls)) {
-      ifelse(sgRNA %in% biscuit$data$controls$guide,
-             "non-targeting",
-             "targeting")
-    } else {
-      "targeting"
-    })
-
-  # plot densities
-  p <- ggplot(beta1_summary, aes(x = mean, fill = control)) +
-    geom_density(alpha = 0.5) +
-    geom_vline(xintercept = 0, linetype = "dotted") +
-    labs(
-      title = "distribution of log fold changes",
-      x = "posterior mean log fold change",
-      y = "density",
-      fill = "sgRNA type"
-    ) +
-    theme_minimal()
-
-  return(p)
+summary_rope_colors <- function() {
+  ggplot2::scale_color_manual(values = c("Other genes" = "#AAB2BC",
+    "Below ROPE threshold" = "#126D82", "ROPE unavailable" = "#69737D"))
 }
 
-#' plot violin plot of biscuit targeting vs non-targeting control guide log fold changes
-#'
-#' @param biscuit fitted biscuit object with $results$beta1 and $data$controls
-#' @return ggplot object
+#' Plot gene effects against posterior ROPE probability
+#' @param biscuit Fitted Biscuit object with annotated tables in \code{$results}.
+#' @param p_rope_threshold Posterior ROPE probability threshold for highlighting.
+#' @param scale Effect scale: \code{"log2"} (default) or \code{"ln"} for the
+#'   model's natural-log scale. Stored results are never modified.
+#' @param probability_floor Positive display floor for ROPE probabilities. Set
+#'   to \code{1 / number_of_posterior_draws} if desired; the default is a display
+#'   convention, not an estimate of Monte Carlo resolution.
+#' @param label_genes Character vector of genes to label; NULL labels the six
+#'   largest absolute effects. Use character(0) for no labels.
+#' @param highlight_genes Optional gene names to highlight in orange.
+#' @return An independent ggplot object, customizable with ordinary ggplot layers.
+#' @details Uses summary tables only. The y-axis is not a p-value. Empirical zero
+#'   probability is displayed at the floor and does not imply certainty. Rows
+#'   without ROPE probabilities are omitted with a warning; if none are available,
+#'   an error is raised. This can occur for fits without NTC calibration.
 #' @export
-plot_guide_violin <- function(biscuit) {
-  if (is.null(biscuit$results$beta1))
-    stop("no beta1 results found")
-
-  beta1_summary <- biscuit$results$beta1 %>%
-    mutate(type = ifelse(
-      sgRNA %in% biscuit$data$controls$guide,
-      "non-targeting",
-      "targeting"
-    ))
-
-  p <- ggplot(beta1_summary, aes(x = type, y = mean, fill = type)) +
-    geom_violin(trim = FALSE, alpha = 0.5) +
-    geom_boxplot(width = 0.1, outlier.shape = NA) +
-    labs(x = NULL,
-         y = "posterior mean guide effect (beta1)",
-         fill = 'sgRNA type') +
-    theme_minimal()
-
-  return(p)
+plot_gene_rope <- function(biscuit, p_rope_threshold = 0.05,
+                           scale = c("log2", "ln"), probability_floor = 1e-4,
+                           label_genes = NULL, highlight_genes = character()) {
+  scale <- match.arg(scale)
+  if (length(probability_floor) != 1L || !is.finite(probability_floor) ||
+      probability_floor <= 0 || probability_floor >= 1)
+    stop("probability_floor must be between zero and one.")
+  x <- plot_summary_data(biscuit, "mu", c("gene", "mean", "p_rope"), scale)
+  x$rope_group <- plot_rope_group(x$p_rope, p_rope_threshold)
+  if (!any(!is.na(x$p_rope))) stop("No ROPE probabilities available for this fit.")
+  if (anyNA(x$p_rope)) warning("Genes with unavailable ROPE probabilities are omitted.")
+  x <- x[!is.na(x$p_rope), , drop = FALSE]
+  if (is.null(label_genes)) label_genes <- head(x$gene[order(-abs(x$mean))], 6L)
+  if (!all(c(label_genes, highlight_genes) %in% x$gene))
+    stop("Requested label/highlight gene not found among plotted genes.")
+  x$rope_score <- -log10(pmax(x$p_rope, probability_floor))
+  ggplot2::ggplot(x, ggplot2::aes(mean, rope_score)) +
+    ggplot2::geom_hline(yintercept = -log10(p_rope_threshold), linetype = "dashed", color = "#A6AFBA") +
+    ggplot2::geom_vline(xintercept = 0, color = "#D6DCE2") +
+    ggplot2::geom_point(ggplot2::aes(color = rope_group), alpha = 0.7, size = 1.4) +
+    ggplot2::geom_point(data = x[x$gene %in% highlight_genes, , drop = FALSE],
+                       shape = 21, fill = "#C86B23", color = "#713B16", size = 3) +
+    ggrepel::geom_text_repel(data = x[x$gene %in% label_genes, , drop = FALSE],
+      ggplot2::aes(label = gene), seed = 13, max.overlaps = Inf, size = 3.3) +
+    summary_rope_colors() + summary_plot_theme() +
+    ggplot2::labs(title = "Gene effects and practical-null probability",
+      subtitle = sprintf("%d genes; %d below ROPE probability %.3g", nrow(x),
+                         sum(x$p_rope < p_rope_threshold), p_rope_threshold),
+      x = paste0("Posterior mean gene effect (", scale, " scale)"),
+      y = "-log10(ROPE probability)",
+      caption = sprintf("Display floor: %.3g. ROPE probability is not a p-value; empirical zero is not certainty.", probability_floor))
 }
 
-
-#' plot score versus rank plot of genes
-#'
-#' @param biscuit a biscuit object with $results
-#' @param lfdr_threshold threshold to highlight significant genes
-#' @param top_n number of top genes to label
-#' @return ggplot object
+#' Plot credible intervals for genes with the largest effects
+#' @inheritParams plot_gene_rope
+#' @param n_each Positive integer: number of highest and lowest posterior means
+#'   to select, deduplicating when the fit has fewer than 2 * n_each genes.
+#' @return An independent ggplot object.
+#' @details Selects by posterior mean, not significance or ROPE rank. The q5 and
+#'   q95 summary columns supply 90 percent equal-tailed credible intervals.
+#'   Missing ROPE probabilities remain visible as a separate legend category.
 #' @export
-plot_gene_rank <- function(biscuit, lfdr_threshold = 0.05, top_n = 10) {
-    if (is.null(biscuit$results$mu))
-      stop("no mu results found")
+plot_gene_effect_intervals <- function(biscuit, n_each = 6L,
+                                       p_rope_threshold = 0.05, scale = c("log2", "ln")) {
+  scale <- match.arg(scale)
+  if (length(n_each) != 1L || !is.finite(n_each) || n_each < 1 || n_each != floor(n_each))
+    stop("n_each must be a positive integer.")
+  x <- plot_summary_data(biscuit, "mu", c("gene", "mean", "q5", "q95", "p_rope"), scale)
+  if (anyNA(x$gene) || anyDuplicated(x$gene)) stop("Gene identifiers must be nonmissing and unique.")
+  x$rope_group <- plot_rope_group(x$p_rope, p_rope_threshold)
+  selected <- unique(c(head(order(-x$mean), n_each), head(order(x$mean), n_each)))
+  x <- x[selected, , drop = FALSE]
+  x$gene <- factor(x$gene, levels = x$gene[order(x$mean)])
+  ggplot2::ggplot(x, ggplot2::aes(mean, gene, color = rope_group)) +
+    ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "#A6AFBA") +
+    ggplot2::geom_segment(ggplot2::aes(x = q5, xend = q95, yend = gene), linewidth = 1) +
+    ggplot2::geom_point(size = 2.5) + summary_rope_colors() + summary_plot_theme() +
+    ggplot2::labs(title = "Largest gene effects in either direction",
+      subtitle = sprintf("Up to %d highest and lowest means; 90%% credible intervals", n_each),
+      x = paste0("Gene effect (", scale, " scale)"), y = NULL,
+      caption = sprintf("Highlight threshold: posterior ROPE probability < %.3g", p_rope_threshold))
+}
 
-    mu_summary <- biscuit$results$mu %>%
-      arrange(desc(mean)) %>%
-      mutate(
-        rank = row_number(),
-        category = case_when(
-          lfdr < lfdr_threshold & mean > 0 ~ "positive",
-          lfdr < lfdr_threshold & mean < 0 ~ "negative",
-          TRUE ~ "not significant"
-        )
-      )
-
-    # pick top_n significant genes with lowest lfdr
-    top_genes <- mu_summary %>%
-      filter(lfdr < lfdr_threshold) %>%
-      arrange(desc(abs(mean))) %>%
-      head(top_n)
-
-    p <- ggplot(mu_summary, aes(x = rank, y = mean, color = category)) +
-      geom_point(alpha = 0.5) +
-      scale_color_manual(values = c(
-        "not significant" = "grey",
-        "positive" = "#F8766D",
-        "negative" = "#00BFC4"
-      )) +
-      geom_text_repel(
-        data = top_genes,
-        aes(label = gene),
-        nudge_y = 0.05 * max(mu_summary$mean),
-        size = 3,
-        segment.alpha = 0.5,
-        max.overlaps = 20,
-        show.legend = FALSE
-      ) +
-      labs(
-        x = "gene, descending by posterior mean gene effect (mu)",
-        y = "posterior mean gene effect (mu)",
-        color = paste0("significance (lfdr < ", lfdr_threshold, ")")
-      ) +
-      theme_minimal()
-
-    return(p)
-  }
-
-#'plot volcano plot for inferred gene-level effects
-#'
-#' @param biscuit a biscuit object with $results
-#' @param lfdr_threshold threshold to highlight significant genes
-#' @param top_n number of top genes to label
-#' @return ggplot object
+#' Compare guide effect distributions with non-targeting controls
+#' @inheritParams plot_gene_rope
+#' @return An independent ggplot object.
+#' @details Plots densities across guide posterior means, not posterior draw
+#'   densities. Each group integrates to one regardless of guide count. If NTCs
+#'   are absent, only targeting guides are plotted. Each present group must
+#'   contain at least two guides for density estimation.
 #' @export
-plot_gene_volcano <- function(biscuit, lfdr_threshold = 0.05, top_n = 10) {
-    if (is.null(biscuit$results$mu))
-      stop("no mu results found")
-    mu_summary <- biscuit$results$mu
+plot_guide_effect_density <- function(biscuit, scale = c("log2", "ln")) {
+  scale <- match.arg(scale)
+  x <- plot_summary_data(biscuit, "beta1", c("sgRNA", "mean"), scale)
+  x$guide_type <- ifelse(x$sgRNA %in% biscuit$data$controls$guide, "NTC guides", "Targeting guides")
+  if (any(table(x$guide_type) < 2L)) stop("Each plotted group needs at least two guides for density estimation.")
+  palette <- c("Targeting guides" = "#126D82", "NTC guides" = "#C86B23")
+  ggplot2::ggplot(x, ggplot2::aes(mean, color = guide_type, fill = guide_type)) +
+    ggplot2::geom_density(alpha = 0.15, linewidth = 0.8) +
+    ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "#A6AFBA") +
+    ggplot2::scale_color_manual(values = palette) +
+    ggplot2::scale_fill_manual(values = palette) + summary_plot_theme() +
+    ggplot2::labs(title = "Guide effect distributions",
+      subtitle = "Distribution across posterior means; each density has area one",
+      x = paste0("Posterior mean guide effect (", scale, " scale)"), y = "Density")
+}
 
-    # flag significant genes
-    mu_summary <- mu_summary %>%
-      mutate(
-        category = case_when(
-          lfdr < lfdr_threshold & mean > 0 ~ "positive",
-          lfdr < lfdr_threshold & mean < 0 ~ "negative",
-          TRUE ~ "not significant"
-        )
-      )
-
-    # select top_n genes by effect magnitude for labeling
-    top_genes <- mu_summary %>%
-      filter(lfdr < lfdr_threshold) %>%
-      arrange(desc(abs(mean))) %>%
-      head(top_n)
-
-    # plot
-    p <-
-      ggplot(mu_summary, aes(
-        x = mean,
-        y = -log10(pmax(lfdr, 1e-5)),
-        color = category
-      )) +
-      geom_point(alpha = 0.5) +
-      coord_cartesian(clip = "off") +
-      scale_color_manual(values = c(
-        "not significant" = "grey",
-        "positive" = "#F8766D",
-        "negative" = "#00BFC4"
-      )) +
-      theme_minimal() +
-      labs(
-        x = "posterior mean gene effect (mu)",
-        y = "-log10(lfdr)",
-        color = paste0("significance (lfdr < ", lfdr_threshold, ")")
-      ) +
-      geom_text_repel(
-        data = top_genes,
-        aes(label = gene),
-        size = 3,
-        max.overlaps = 20,
-        show.legend = FALSE
-      ) +
-      theme(legend.position = "right")
-
-    return(p)
-  }
-
-
-
-#' plot MA plot of guides using inferred guide effects (beta1)
-#'
-#' @param biscuit biscuit object with $results
-#' @param lfdr_threshold threshold to highlight significant guides
-#' @param top_n number of top guides to label
-#' @return ggplot object
+#' Plot one gene effect alongside its individual guide effects
+#' @inheritParams plot_gene_rope
+#' @param gene_name One target gene identifier present in the gene and guide summaries.
+#' @return An independent ggplot object.
+#' @details Uses means and q5/q95 columns from summary tables to display 90 percent
+#'   credible intervals. The gene effect is efficiency-normalized; individual
+#'   guide effects need not equal it. No saved posterior draws are required.
 #' @export
-plot_guide_ma <- function(biscuit, lfdr_threshold = 0.05, top_n = 10) {
-    if (is.null(biscuit$results$beta1))
-      stop("no beta1 results found")
-
-    norm_counts <- normalize_counts(biscuit)
-    mean_abundance <- log2(rowMeans(norm_counts) + 1)
-
-    # combine
-    beta1_summary <- biscuit$results$beta1 %>%
-      mutate(
-        mean_abundance = mean_abundance[index],
-        logFC = mean,
-        category = case_when(
-          lfdr < lfdr_threshold & mean > 0 ~ "positive",
-          lfdr < lfdr_threshold & mean < 0 ~ "negative",
-          TRUE ~ "not significant"
-        )
-      )
-
-    # select top_n significant genes by effect magnitude for labeling
-    top_guides <- beta1_summary %>%
-      filter(lfdr < lfdr_threshold) %>%
-      arrange(desc(abs(mean))) %>%
-      head(top_n)
-
-    # plot
-    p <- ggplot(beta1_summary, aes(x = mean_abundance, y = logFC, color = category)) +
-      geom_point(alpha = 0.5) +
-      scale_color_manual(values = c(
-        "not significant" = "grey",
-        "positive" = "#F8766D",
-        "negative" = "#00BFC4"
-      )) +
-      geom_text_repel(
-        data = top_guides,
-        aes(label = sgRNA),
-        size = 3,
-        max.overlaps = 20,
-        show.legend = FALSE
-      ) +
-      geom_hline(yintercept = 0,
-                 linetype = "dashed",
-                 color = "black") +
-      labs(
-        x = "mean(log2 normalized counts)",
-        y = "posterior mean guide effect (beta1)",
-        color = paste0("significance (lfdr < ", lfdr_threshold, ")"),
-        title = "guide-level MA plot"
-      ) +
-      theme_minimal()
-
-    return(p)
-  }
+plot_gene_guide_intervals <- function(biscuit, gene_name, scale = c("log2", "ln")) {
+  scale <- match.arg(scale)
+  if (length(gene_name) != 1L || is.na(gene_name)) stop("Supply one gene_name.")
+  g <- plot_summary_data(biscuit, "mu", c("gene", "mean", "q5", "q95"), scale)
+  v <- plot_summary_data(biscuit, "beta1", c("gene", "sgRNA", "mean", "q5", "q95"), scale)
+  g <- g[!is.na(g$gene) & g$gene == gene_name, , drop = FALSE]
+  v <- v[!is.na(v$gene) & v$gene == gene_name, , drop = FALSE]
+  if (nrow(g) != 1L || !nrow(v)) stop("Target gene not found or ambiguous in gene/guide summaries.")
+  if (anyNA(v$sgRNA) || anyDuplicated(v$sgRNA)) stop("Guide identifiers must be nonmissing and unique.")
+  # Separate plotting identifiers prevent collisions with a guide named 'Gene effect'.
+  x <- data.frame(mean = c(v$mean, g$mean), q5 = c(v$q5, g$q5), q95 = c(v$q95, g$q95),
+                  effect_type = c(rep("Guide", nrow(v)), "Gene"),
+                  effect_row = factor(seq_len(nrow(v) + 1L),
+                    levels = c(nrow(v) + 1L, rev(order(v$sgRNA)))))
+  labels <- stats::setNames(c(as.character(v$sgRNA), "Gene effect"), seq_len(nrow(x)))
+  ggplot2::ggplot(x, ggplot2::aes(mean, effect_row, color = effect_type)) +
+    ggplot2::geom_vline(xintercept = g$mean, linetype = "dashed", color = "#C86B23") +
+    ggplot2::geom_segment(ggplot2::aes(x = q5, xend = q95, yend = effect_row), linewidth = 1) +
+    ggplot2::geom_point(ggplot2::aes(shape = effect_type), size = 3) +
+    ggplot2::scale_color_manual(values = c("Guide" = "#126D82", "Gene" = "#C86B23")) +
+    ggplot2::scale_shape_manual(values = c("Guide" = 16, "Gene" = 18)) +
+    ggplot2::scale_y_discrete(labels = labels) + summary_plot_theme() +
+    ggplot2::labs(title = paste0(gene_name, ": gene and individual guides"),
+      subtitle = "Posterior means and 90% credible intervals",
+      x = paste0("Effect (", scale, " scale)"), y = NULL)
+}

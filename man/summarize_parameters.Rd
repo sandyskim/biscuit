@@ -13,10 +13,12 @@ summarize_parameters(
 \arguments{
 \item{dough}{dough object with \code{$fit}}
 
+\item{fit_summary}{Data frame of posterior summaries with a variable column.}
+
 \item{pars}{character vector of parameter names to summarize}
 }
 \value{
-dough object with \code{$results} appended
+Named list of annotated parameter summary tables.
 }
 \description{
 Summarize posterior parameters

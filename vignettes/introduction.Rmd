@@ -2,25 +2,38 @@
 title: "Introduction to biscuit"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{introduction}
+  %\VignetteIndexEntry{Introduction to biscuit}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
 ```{r, include = FALSE}
 knitr::opts_chunk$set(
+  eval = TRUE,
+  fig.width = 8, fig.height = 5,
+  fig.path = "figures/introduction-",
+  out.width = "100%",
   collapse = TRUE,
   comment = "#>"
 )
+```
+
+This tutorial displays results from the completed REGNASE run using bundled
+posterior summaries. Installation and MCMC sampling commands are shown but
+not executed when building this document. The data preparation, summary
+output, and four plots below are executed; no chain CSVs are required.
+
+```{r load-package, message=FALSE}
+library(biscuit)
 ```
 
 ## Installation
 
 `biscuit` is an R package that utilizes a Bayesian hierarchical inference model to analyze high-throughput CRISPR screen data. It performs inference using Stan via the `cmdstanr` interface.
 
-`biscuit` requires `cmdstanr` to run. To install `cmdstanr` (and `cmdstan`):
+To install `cmdstanr` (and `cmdstan`):
 
-```{rf}
+```{r, eval=FALSE, purl=FALSE}
 # we recommend running this in a fresh R session or restarting your current session
 install.packages("cmdstanr", repos = c('https://stan-dev.r-universe.dev', getOption("repos")))
 
@@ -30,19 +43,17 @@ install_cmdstan(cores = 2) # number of cores to use for installation
 
 To install `biscuit`:
 
-```{r}
+```{r, eval=FALSE, purl=FALSE}
 if (!requireNamespace("remotes", quietly = TRUE)) {
   install.packages("remotes")
 }
 
 remotes::install_github("sandyskim/biscuit")
+library(biscuit)
 ```
 
 ## Using `biscuit`
 
-```{r}
-library(biscuit)
-```
 The `biscuit` workflow:
 
 1.  **Load and bundle data into a `dough` object**\
@@ -57,13 +68,13 @@ The `biscuit` workflow:
 4.  **Explore posterior estimates**\
     After fitting the model, summarize the guide- and gene-level posterior distributions, which provide both effect size estimates and uncertainty, and significant hits. Additionally, `biscuit` provides plotting functions to visualize these results.
 
-To demonstrate how to use `biscuit`, we provide an example using the data from Regnase-1 screen [1]. The Regnase-1 screen is a bi-directional CRISPR screen targeting 3018 genes, with about 6 guides per gene with one control sample and three treatment samples.
+To demonstrate how to use `biscuit`, we provide an example using the data from Regnase-1 screen [1].
 
 ### Load and bundle data into a `dough` object
 
 First, load in the data from the Regnase-1 screen:
 
-```{r}
+```{r load-data}
 data(regnase)
 ```
 
@@ -71,13 +82,13 @@ To create a `dough` object, you need:
 
 -   **Raw sequencing counts**: a matrix or data frame with `n_guides` rows and `n_samples` columns.
 -   **Guide-to-gene mapping**: a matrix or data frame with `n_guides` rows and two columns, containing the guide names and corresponding gene names.
--   **Sample-to-condition mapping**: a matrix or data frame with `n_guides` rows and two columns, containing the sample names, which match the column names of the counts, and the corresponding experimental condition. There must be exactly two conditions, e.g., *control* and *treatment*, with the first sample being a control sample.
+-   **Sample-to-condition mapping**: a matrix or data frame with `n_samples` rows and two columns, containing the sample names, which match the column names of the counts, and the corresponding experimental condition. There must be exactly two conditions, e.g., *control* and *treatment*, with the first sample being a control sample.
 -   *(Optional)* **Non-targeting controls**: a list of guide names corresponding to non-targeting controls. If your screen includes non-targeting controls, we strongly recommend including them, as they improve inference.
 
 To make a `dough` object, we call the function `make_dough()`:
 
-```{r}
-dough <- make_dough(
+```{r make-dough}
+dough_obj <- make_dough(
   counts = regnase$counts,
   guide_to_gene = regnase$guide_to_gene,
   sample_design = regnase$sample_design,
@@ -91,34 +102,47 @@ dough <- make_dough(
 
 Now that the data is organized in a `dough` object, we can filter the data before fitting the model.
 
-`biscuit` performs the following pre-processing steps:
+`trim_dough()` applies the following rules to **targeting guides**:
 
-1.  **Removing low-count guides**: guides with very few reads across all samples may not provide reliable information. By default, all guides with 0 counts across all samples and guides with a sum of \<1 count across 20% of samples are filtered out.
-2.  **Filtering genes with few guides**: genes targeted by only one or two guides can be noisy. By default, genes with \<2 guides targeting it are filtered out.
+1. **Remove all-zero guides**: a guide must have a positive total count across samples.
+2. **Require sufficient counts in enough samples**: by default, a guide must have at least 10 counts in at least `ceiling(0.2 * n_samples)` samples. The threshold is checked separately in each sample, not against a sum across a subset of samples.
+3. **Require enough surviving guides per gene**: after the count filters, a gene must have at least two surviving targeting guides. Otherwise, its remaining guides are removed.
 
-Filtering can also be done in in the same step as fitting the model (see below), but only with default configurations.
+Guides identified as **non-targeting controls (NTCs)** are preserved regardless
+of these thresholds, including all-zero NTCs. They do not contribute to the
+minimum number of targeting guides per gene. Filtering stops with an error
+if no targeting guides remain.
 
-To preprocess the data, we call the function `trim_dough()`:
+The example uses the default thresholds, matching the completed run shown
+below. With four samples, `ceiling(0.2 * 4) = 1`: a targeting guide needs at
+least 10 counts in at least one sample, and its gene needs at least two
+surviving guides. Set `min_per_sample = 1` for a more permissive filter.
 
-```{r}
-dough <- trim_dough(
-  dough,
-  min_per_sample = 1, 
+```{r filter-guides}
+dough_obj <- trim_dough(
+  dough_obj,
+  min_per_sample = 10, 
   min_prop = 0.2, 
   min_guides_per_gene = 2, 
   verbose = TRUE
 )
 ```
 
-Filtering can also be done while fitting the `biscuit` model.
+To use the default count threshold instead, call `trim_dough(dough_obj)` on
+an unfiltered object. Alternatively, `bake_biscuit(..., filter = TRUE)` applies
+`trim_dough()` with its defaults before preparing the model data and adding
+any pseudocount. After filtering as above, use `filter = FALSE`
+when fitting, as shown below, to avoid applying the stricter default filter
+again.
 
 ### Fit the `biscuit` model
 
 Once the `dough` object is prepared, it is ready to fit the model.
 
-First, we specify the directory in which the posterior samples (`posterior.Rdata`) and sampling logs (`biscuit.log`) will be saved:
+First, specify a directory for chain CSVs, the checkpoint, and posterior summaries.
+A merged `_posterior.csv` is additionally written when `save_samples = TRUE`:
 
-```{r}
+```{r, eval=FALSE, purl=FALSE}
 output_dir <- getwd() # edit to your preferred directory
 ```
 
@@ -126,22 +150,57 @@ To fit the model, we call the function `bake_biscuit()`. `biscuit` uses a Bayesi
 
 Note: `biscuit` performs statistical inference using MCMC sampling, which can be computationally intensive. Depending on your computational resources, fitting the model on this data set may take *up to an hour or more*.
 
-```{r}
+```{r, eval=FALSE, purl=FALSE}
 biscuit_fit <- bake_biscuit(
-  dough,
+  dough_obj,
   output_dir,
-  filter = FALSE, # here, we indicate false as we filtered before (see above)
+  filter = FALSE,
   save_samples = FALSE,
   n_parallel_chains = 4,
   seed=13,
   pseudocount=TRUE)
 ```
 
-Once the model is finished fitting, `biscuit_fit()` converts the original `dough` object into a `biscuit` object, which contains the original input data from `dough$data` under `$data` as well as the sampling diagnostics and run time under `$fit`.
+Once the model is finished fitting, `bake_biscuit()` converts the original `dough` object into a `biscuit` object, which contains the original input data from `dough$data` under `$data` and sampling file paths, diagnostics, and run time under `$fit`.
+
+### Load the completed example
+
+For the displayed results, load the compact summary object shipped with Biscuit.
+It contains gene, guide effect, and guide efficiency summary tables, NTC annotations, and run metadata;
+it is not a complete fitted object and cannot be used for posterior-draw plots
+or to resume sampling. To explore your own analysis, keep your `biscuit_fit`
+from the fitting step instead of loading this example.
+
+```{r load-summary}
+biscuit_fit <- readRDS(system.file(
+  "extdata", "regnase-summary.rds", package = "biscuit"
+))
+```
+
+These summaries come from four chains with 1,000 warmup and 1,000 retained
+iterations per chain, seed 13, `adapt_delta = 0.95`, and pseudocounts enabled.
+The run used the default filtering above. It completed on November 30, 2026;
+rendering this tutorial does not repeat sampling. Probability column names
+were updated to the current API without changing their values.
+
+```{r run-overview}
+knitr::kable(data.frame(
+  Guides = nrow(biscuit_fit$results$beta1),
+  Genes = nrow(biscuit_fit$results$mu),
+  NTCs = nrow(biscuit_fit$data$controls),
+  Retained_draws = 4000,
+  Genes_below_ROPE_0.05 = sum(biscuit_fit$results$mu$p_rope < 0.05)
+))
+```
 
 ### Explore posterior estimates
 
-`biscuit` computes posterior summaries as well as the local false discovery rate for each guide-level and gene-level effect for downstream analysis.
+Use **`p_rope` as the primary significance measure for hit prioritization**
+when NTC-calibrated ROPE probabilities are available. A smaller `p_rope`
+means less support for a practically null effect. Use `lfsr` and `lfsr_zero`
+as supporting evidence about direction, and review effect sizes, credible
+intervals, and sampling diagnostics. A cutoff such as `p_rope < 0.05` is a
+posterior criterion, not a p-value threshold or a guarantee of frequentist FDR control.
 
 #### Summarizing posterior estimates
 
@@ -150,48 +209,177 @@ Once the model is finished fitting, `biscuit_fit()` converts the original `dough
 -   `mu`: gene-level effects
 -   `beta1`: guide-level effects
 -   `beta0`: baseline guide-level expression (intercept)
--   `phi`: guide-level dispersion
--   `eff`: guide-level efficacy
+-   `phi`: guide-level negative-binomial precision (inverse overdispersion)
+-   `eff`: within-gene mean-one guide efficiencies
 
-For each parameter, the summary table reports the **mean**, **median**, **standard deviation**, and **2.5% and 97.5% quantiles**. In addition, the **local false dicovery rate** is calculated for `beta1` and `mu`, providing a measure of significance as a function of confidence.
+For each parameter, the summary table reports the **mean**, **median**, **standard deviation**, and **5% and 95% quantiles**. In addition, the **local false sign rate** is calculated for `beta1` and `mu`, providing supporting evidence about directional confidence.
 
-```{r}
+Fitting already computes these summaries; access them directly without repeating posterior processing:
+
+```{r summary-tables}
+# Summaries are already available in biscuit_fit$results.
+
 # view the summary of beta1 (guide-level effects)
-head(biscuit_fit$results$beta1)
+knitr::kable(head(biscuit_fit$results$beta1[,
+  c("sgRNA", "gene", "mean", "q5", "q95", "p_rope", "lfsr", "lfsr_zero")]), digits = 3)
 
 # view the summary of mu (gene-level effects)
-head(biscuit_fit$results$mu)
+knitr::kable(head(biscuit_fit$results$mu[,
+  c("gene", "mean", "q5", "q95", "p_rope", "lfsr", "lfsr_zero")]), digits = 3)
 ```
 
 After posterior draws are summarized, the `biscuit` object stores the summaries under `$results`.
 
-#### Visualizing results
+#### Visualizing results without loading posterior draws
 
-After `biscuit` summarizes the posterior draws for the parameters of interest, `biscuit` provides a few plotting functions to visualize results.
+The four functions below use the summary tables in `biscuit_fit$results`
+and the fitted object's non-targeting control (NTC) annotations. They do not
+read posterior CSV files or create a matrix of posterior draws, so they also
+work when the model was fitted with `save_samples = FALSE`. Load the package
+with `library(biscuit)`; there is no need to source `visualization.R` separately.
+Each function returns an independent `ggplot` object.
 
-`plot_guide_violin()` shows the distribution of the posterior mean effects for each guide (`beta1`), if applicable, stratified by targeting and non-targeting guides, as violin plots, highlighting the spread. This plot allows us to see variability of the inferred guide-level effects (`beta1`), uncovering potentially problematic guides. By stratifying targeting and non-targeting guides, we can inspect whether the model is capturing effects sufficiently and ensure non-targeting guides have little to no effect, exhibiting centering around zero with little variance.
+Effects are displayed on the **log2 scale** by default. Set `scale = "ln"`
+to use the model's natural-log scale. This conversion does not change the
+stored results. Points show posterior means; interval plots use `q5` and
+`q95` to show **90% equal-tailed credible intervals**.
 
-```{r}
-plot_guide_violin(biscuit_fit)
+##### Gene effects and ROPE probabilities
+
+`plot_gene_rope()` compares each gene's posterior mean effect with
+`-log10(p_rope)`. Here, `p_rope` is the posterior probability of falling within
+the NTC-calibrated region of practical equivalence (ROPE), bounded by
+`mu_ntc - tau_ntc` and `mu_ntc + tau_ntc` in each posterior draw. A smaller
+probability means less posterior support for this practical-null region.
+It is not a p-value, and a per-gene cutoff does not by itself guarantee
+frequentist false discovery rate control.
+
+```{r gene-rope}
+p_rope <- plot_gene_rope(
+  biscuit_fit,
+  p_rope_threshold = 0.05,
+  label_genes = c("Zc3h12a"),
+  highlight_genes = c("Zc3h12a"),
+  probability_floor = 1 / 4000
+)
+p_rope
 ```
 
-`plot_guide_ma()` visualizes the guides' average effects against its deviation from the mean. This allows us to identify any biases or trends in the posterior at the guide-level; in particular, outlier guides with strong deviations that can influence the gene-level inferred effect `mu`.
+The dashed horizontal line marks the probability threshold. By default,
+`label_genes = NULL` labels the six largest absolute mean effects; use
+`label_genes = character(0)` to omit labels. Requested genes must be present
+in the plotted results.
 
-```{r}
-plot_guide_ma(biscuit_fit)
+The default `probability_floor = 1e-4` keeps empirical zero probabilities
+finite on the display. This is a plotting convention, not a probability
+estimate or a statement of certainty. For a fit with 4,000 retained draws,
+for example, you may choose `probability_floor = 1 / 4000`. This changes only
+the displayed height. Genes with unavailable ROPE probabilities are omitted
+with a warning; if all are unavailable (for example, without NTC calibration),
+use the interval plots instead.
+
+ROPE probability and local false sign rate (LFSR) answer different questions.
+The summary column `lfsr` measures uncertainty about the sign of the gene
+effect relative to `mu_ntc` when NTCs are available; `lfsr_zero` measures it
+relative to zero. Guide-level LFSRs use zero. Neither column is the y-axis
+of `plot_gene_rope()`.
+
+##### Credible intervals for the largest gene effects
+
+```{r gene-intervals}
+p_genes <- plot_gene_effect_intervals(
+  biscuit_fit,
+  n_each = 6,
+  p_rope_threshold = 0.05
+)
+p_genes
 ```
 
-`plot_gene_rank()` orders genes by their inferred effect size (`mu`) in descending order, visualizing the ranking and identifying the most significant hits. Since inferred gene effects are ordered, this allows us to identify the strongest hits via magnitude, while comparing them in relation to the rest of the genes in the screen.
+This selects up to six highest and six lowest posterior mean effects,
+removing duplicates for smaller screens. Selection is by effect size,
+not by ROPE probability or significance. Colors indicate whether the ROPE
+probability is below the chosen threshold. Genes without that probability
+remain visible in a separate legend category.
 
-```{r}
-plot_gene_rank(biscuit_fit)
+##### Guide effect distributions
+
+```{r guide-density}
+p_guides <- plot_guide_effect_density(biscuit_fit)
+p_guides
 ```
 
-`plot_gene_volcano()` visualizes genes via their inferred effect size (`mu`) against their statistical significance. This allows us to assess of gene essentiality across the full distribution: significant hits appearing in the upper corners and non-significant genes clustering near the center and bottom. Combining magnitude and confidence allows us to prioritize the strongest hits and identify potential noise.
+This compares the distribution of guide posterior means for targeting and
+NTC guides. It is **not a density of posterior draws** and does not display
+each guide's uncertainty. Each group's density has area one, regardless of
+how many guides it contains. Without NTCs, only targeting guides are shown;
+each plotted group needs at least two guides.
 
-```{r}
-plot_gene_volcano(biscuit_fit)
+##### One gene and its individual guides
+
+```{r gene-guide-intervals}
+p_gene_guides <- plot_gene_guide_intervals(
+  biscuit_fit,
+  gene_name = "Zc3h12a"
+)
+p_gene_guides
 ```
+
+This shows the gene mean and its guides' means alongside their 90% credible
+intervals. The dashed vertical line marks the gene mean. The gene effect
+is efficiency-normalized, so individual guide effects need not equal it.
+Replace `"Zc3h12a"` with a gene present in your fitted summaries.
+
+##### Customize and save individual plots
+
+Use ordinary `ggplot2` layers to customize any returned plot, and pass the
+plot explicitly to `ggsave()` to save each figure independently.
+
+```{r, eval=FALSE, purl=FALSE}
+p_gene_guides <- p_gene_guides +
+  ggplot2::labs(title = "REGNASE-1: gene and guide effects") +
+  ggplot2::theme(legend.position = "top")
+
+figure_dir <- file.path(output_dir, "figures")
+dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggplot2::ggsave(file.path(figure_dir, "gene-rope.png"),
+                plot = p_rope, width = 8, height = 5, dpi = 300)
+ggplot2::ggsave(file.path(figure_dir, "gene-intervals.pdf"),
+                plot = p_genes, width = 8, height = 6)
+ggplot2::ggsave(file.path(figure_dir, "guide-density.png"),
+                plot = p_guides, width = 8, height = 5, dpi = 300)
+ggplot2::ggsave(file.path(figure_dir, "gene-guide-intervals.pdf"),
+                plot = p_gene_guides, width = 8, height = 6)
+```
+
+##### Additional summary interval plots
+
+These functions retain their historical names for compatibility, but now use
+summary tables only. They do not draw violins or estimate posterior densities.
+All intervals are 90% equal-tailed credible intervals. The two effect plots
+retain the natural-log scale; efficiency stays on its original scale.
+
+```{r efficiency-intervals}
+plot_eff_violin_gene(biscuit_fit, "Zc3h12a")
+```
+
+This uses `results$eff` to show each guide's mean efficiency and interval.
+The reference line marks efficiency one.
+
+```{r gene-interval-guide-means}
+plot_mu_beta1(biscuit_fit, "Zc3h12a")
+```
+
+This shows the gene's mean and interval alongside guide means. Guide
+uncertainty is not displayed in this version.
+
+```{r gene-guide-summary-intervals}
+plot_mu_beta1_density(biscuit_fit, "Zc3h12a")
+```
+
+This shows both gene and guide intervals. It is equivalent to
+`plot_gene_guide_intervals(biscuit_fit, "Zc3h12a", scale = "ln")`.
+All seven plotting functions work without saved posterior draws.
 
 ## Conclusion
 

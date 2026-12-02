@@ -2,16 +2,16 @@
 % Please edit documentation in R/helpers.R
 \name{normalize_counts}
 \alias{normalize_counts}
-\title{Normalize counts using the median-of-ratios method (ref. DESeq2)}
+\title{Normalize counts using median-of-ratios size factors}
 \usage{
 normalize_counts(dough)
 }
 \arguments{
-\item{dough}{dough (or biscuit) object with $data$counts}
+\item{dough}{Object with counts in \code{$data$counts}.}
 }
 \value{
-matrix of normalized read counts
+Matrix of normalized counts.
 }
 \description{
-Normalize counts using the median-of-ratios method (ref. DESeq2)
+Normalize counts using median-of-ratios size factors
 }

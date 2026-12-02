@@ -21,7 +21,8 @@ fit_biscuit(
 
 \item{filter}{logical; whether to filter counts before fitting}
 
-\item{save_samples}{logical; whether to save posterior draws}
+\item{save_samples}{logical; whether to write a combined posterior CSV.
+Original chain CSVs and a restart checkpoint are always retained.}
 
 \item{n_parallel_chains}{integer; number of chains to run in parallel}
 
@@ -34,4 +35,10 @@ biscuit object with \code{$data} and \code{$fit}
 }
 \description{
 Fit the biscuit Stan model
+}
+\details{
+Posterior summaries use temporary binary partitions alongside chain
+  CSVs; allow additional disk space approximately equal to 8 bytes per saved
+  scalar draw. Partitions are deleted on normal completion or an R error.
+  An externally killed job may leave biscuit-summary-* directories.
 }

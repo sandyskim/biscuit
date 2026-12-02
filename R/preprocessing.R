@@ -8,27 +8,29 @@
 #' @return dough object with data stored in \code{$data}
 #' @export
 make_dough <- function(counts, guide_to_gene, sample_design, controls = NULL) {
-  # input validation
-  if (length(unique(sample_design[, 2])) < 2)
-    stop("sample_design must contain at least two conditions.")
-
-  if (nrow(counts) != nrow(guide_to_gene))
-    stop(sprintf(
-      "Dimension mismatch: counts has %d rows but guide_to_gene has %d rows.",
-      nrow(counts), nrow(guide_to_gene)
-    ))
-
-  if (ncol(counts) != nrow(sample_design))
-    stop(sprintf(
-      "Dimension mismatch: counts has %d columns but sample_design has %d rows.",
-      ncol(counts), nrow(sample_design)
-    ))
-
-  if (!isTRUE(all.equal(colnames(counts), as.character(sample_design[, 1]))))
-    stop("Column names of counts must match sample names in sample_design, in the same order.")
-
-  if (!isTRUE(all.equal(rownames(counts), as.character(guide_to_gene[, 1]))))
-    stop("Row names of counts must match guide names in guide_to_gene, in the same order.")
+  counts <- as.matrix(counts)
+  guide_to_gene <- as.data.frame(guide_to_gene, stringsAsFactors = FALSE)
+  sample_design <- as.data.frame(sample_design, stringsAsFactors = FALSE)
+  validate_counts(counts)
+  if (ncol(guide_to_gene) != 2L || ncol(sample_design) != 2L)
+    stop("Guide mapping and sample design must each have exactly two columns.")
+  if (anyNA(guide_to_gene) || anyNA(sample_design))
+    stop("Guide mapping and sample design must not contain missing values.")
+  if (length(unique(sample_design[[2]])) != 2L)
+    stop("sample_design must contain exactly two conditions.")
+  if (anyDuplicated(guide_to_gene[[1]]) || anyDuplicated(sample_design[[1]]))
+    stop("Guide and sample identifiers must be unique.")
+  if (nrow(counts) != nrow(guide_to_gene) || ncol(counts) != nrow(sample_design))
+    stop("Counts dimensions must match guide mapping and sample design.")
+  if (!identical(colnames(counts), as.character(sample_design[[1]])) ||
+      !identical(rownames(counts), as.character(guide_to_gene[[1]])))
+    stop("Counts row and column names must match mapping and design in order.")
+  if (!length(controls)) controls <- NULL
+  if (!is.null(controls) && (anyNA(controls) || anyDuplicated(controls) ||
+      !all(controls %in% guide_to_gene[[1]])))
+    stop("controls must be unique guide identifiers present in the mapping.")
+  if (all(guide_to_gene[[1]] %in% controls))
+    stop("At least one targeting guide is required.")
 
   # reorder: targeting guides first, NTCs last
   if (!is.null(controls)) {
@@ -39,7 +41,7 @@ make_dough <- function(counts, guide_to_gene, sample_design, controls = NULL) {
     counts <- counts[new_order, , drop = FALSE]
     guide_to_gene <- guide_to_gene[new_order, , drop = FALSE]
 
-    ntc_rows <- (length(targeting_idx) + 1):nrow(guide_to_gene)
+    ntc_rows <- length(targeting_idx) + seq_along(ntc_idx)
     controls <- data.frame(
       guide = guide_to_gene[ntc_rows, 1],
       index = ntc_rows,
@@ -50,7 +52,7 @@ make_dough <- function(counts, guide_to_gene, sample_design, controls = NULL) {
   guide_to_gene <- as.data.frame(guide_to_gene)
   colnames(guide_to_gene) <- c("sgRNA", "gene")
 
-  condition <- as.integer(as.factor(sample_design[, 2]))
+  condition <- match(sample_design[, 2], unique(sample_design[, 2]))
   sample_design <- data.frame(
     sample = sample_design[, 1],
     design = as.factor(ifelse(condition == 1, "control", "treatment")),
@@ -80,6 +82,11 @@ trim_dough <- function(dough,
                        min_prop = 0.2,
                        min_guides_per_gene = 2,
                        verbose = TRUE) {
+  if (length(min_prop) != 1L || !is.finite(min_prop) || min_prop < 0 || min_prop > 1 ||
+      length(min_per_sample) != 1L || !is.finite(min_per_sample) || min_per_sample < 0 ||
+      length(min_guides_per_gene) != 1L || !is.finite(min_guides_per_gene) ||
+      min_guides_per_gene < 1 || min_guides_per_gene != floor(min_guides_per_gene))
+    stop("Invalid filtering thresholds.")
   counts <- dough$data$counts
   row_data <- dough$data$row_data
   col_data <- dough$data$col_data
@@ -88,8 +95,11 @@ trim_dough <- function(dough,
   is_ntc <- row_data$sgRNA %in% controls$guide
 
   keep_nonzero <- rowSums(counts) > 0
-  keep_counts <- rowSums(counts >= min_per_sample) >= round(min_prop * ncol(counts))
-  keep_genes <- row_data$gene %in% names(which(table(row_data$gene) >= min_guides_per_gene))
+  passing_samples <- integer(nrow(counts))
+  for (j in seq_len(ncol(counts)))
+    passing_samples <- passing_samples + (counts[, j] >= min_per_sample)
+  keep_counts <- passing_samples >= ceiling(min_prop * ncol(counts))
+  keep_genes <- row_data$gene %in% names(which(table(row_data$gene[keep_nonzero & keep_counts & !is_ntc]) >= min_guides_per_gene))
   keep <- (keep_nonzero & keep_counts & keep_genes) | is_ntc
 
   counts_f <- counts[keep, , drop = FALSE]
@@ -98,14 +108,15 @@ trim_dough <- function(dough,
   # ensure targeting guides precede NTCs
   if (!is.null(controls)) {
     is_ntc_f <- row_data_f$sgRNA %in% controls$guide
-    counts_f <- rbind(counts_f[!is_ntc_f, , drop = FALSE],
-                        counts_f[is_ntc_f,  , drop = FALSE])
-    row_data_f <- rbind(row_data_f[!is_ntc_f, , drop = FALSE],
-                        row_data_f[is_ntc_f,  , drop = FALSE])
+    order_f <- c(which(!is_ntc_f), which(is_ntc_f))
+    counts_f <- counts_f[order_f, , drop = FALSE]
+    row_data_f <- row_data_f[order_f, , drop = FALSE]
 
     controls <- controls[controls$guide %in% row_data_f$sgRNA, , drop = FALSE]
     controls$index <- match(controls$guide, row_data_f$sgRNA)
   }
+
+  if (!any(keep & !is_ntc)) stop("Filtering removed all targeting guides.")
 
   dough$data <- list(
     counts = counts_f,

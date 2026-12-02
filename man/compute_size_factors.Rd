@@ -2,16 +2,20 @@
 % Please edit documentation in R/helpers.R
 \name{compute_size_factors}
 \alias{compute_size_factors}
-\title{Calculate size factors via median-of-ratios (ref. DESeq2)}
+\title{Calculate median-of-ratios size factors}
 \usage{
 compute_size_factors(dough)
 }
 \arguments{
-\item{dough}{dough object with $data$counts}
+\item{dough}{Object with raw counts in \code{$data$counts}.}
 }
 \value{
-size factors
+Positive size factors, one per sample.
 }
 \description{
-Calculate size factors via median-of-ratios (ref. DESeq2)
+Calculate median-of-ratios size factors
+}
+\details{
+Only guides positive in every sample contribute. An error is raised
+  when none exist; no alternative normalization is silently substituted.
 }

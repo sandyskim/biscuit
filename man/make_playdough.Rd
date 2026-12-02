@@ -65,3 +65,9 @@ list with simulated counts, guide-to-gene mapping, sample design, and true param
 \description{
 Simulate count data using fixed, parametric, or empirical gene effects
 }
+\details{
+In truth, phi retains its historical meaning of overdispersion
+  (alpha); precision is its reciprocal and matches Stan's phi. Empirical
+  mode derives illustrative effects from baseline abundance, not observed
+  treatment log fold changes.
+}

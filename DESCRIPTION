@@ -8,6 +8,7 @@ Description: A Bayesian hierarchical model for estimating effect sizes from CRIS
 License: MIT + file LICENSE
 Encoding: UTF-8
 LazyData: true
+LazyDataCompression: xz
 Imports:
     ggplot2,
     dplyr,
@@ -18,11 +19,14 @@ Imports:
     pheatmap,
     stringr,
     matrixStats,
-    patchwork
+    patchwork,
+    posterior
 Suggests: 
     knitr,
-    rmarkdown
+    rmarkdown,
+    testthat (>= 3.0.0)
 VignetteBuilder: knitr
 Depends: 
-    R (>= 3.5)
+    R (>= 4.1)
 RoxygenNote: 7.3.2
+Config/testthat/edition: 3

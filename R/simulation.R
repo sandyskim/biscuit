@@ -17,6 +17,10 @@
 #' @param effect_mode one of \code{"parametric"}, \code{"fixed"}, or \code{"empirical"}
 #' @param counts optional matrix of raw counts; if provided, used to estimate baseline expression and dispersion
 #' @param quantiles quantile bounds for selecting extreme effects in empirical mode (e.g. \code{c(0.05, 0.95)})
+#' @details In truth, phi retains its historical meaning of overdispersion
+#'   (alpha); precision is its reciprocal and matches Stan's phi. Empirical
+#'   mode derives illustrative effects from baseline abundance, not observed
+#'   treatment log fold changes.
 #' @return list with simulated counts, guide-to-gene mapping, sample design, and true parameter values
 #' @export
 make_playdough <- function(n_genes,
@@ -36,6 +40,15 @@ make_playdough <- function(n_genes,
                            effect_mode = c("parametric", "fixed", "empirical"),
                            counts = NULL,
                            quantiles = c(0.05, 0.95)) {
+  sizes <- c(n_genes, guides_per_gene, n_control, n_treatment)
+  if (any(!is.finite(sizes)) || any(sizes < 1 | sizes != floor(sizes)) ||
+      length(n_ntc) != 1L || !is.finite(n_ntc) || n_ntc < 0 || n_ntc != floor(n_ntc))
+    stop("Gene, guide and sample counts must be positive integers; n_ntc may be zero.")
+  probabilities <- c(p_effects, p_positive, guide_efficiency)
+  if (any(!is.finite(probabilities)) || any(probabilities < 0 | probabilities > 1))
+    stop("Probabilities must lie between zero and one.")
+  if (!is.finite(fold_change) || fold_change <= 0 || !is.finite(guide_sd) || guide_sd < 0)
+    stop("fold_change must be positive and guide_sd nonnegative.")
   set.seed(seed)
   effect_mode <- match.arg(effect_mode)
 
@@ -72,11 +85,16 @@ make_playdough <- function(n_genes,
 
   guide_to_gene <- data.frame(sgRNA = guide_ids, gene = gene_map)
 
+  binding <- stats::rbinom(n_guides, 1, prob = guide_efficiency)
+  if (effect_mode == "empirical" && is.null(counts))
+    stop("Counts must be provided for empirical mode.")
+
   # baseline expression and dispersion
   if (!is.null(counts)) {
-    if (effect_mode == "empirical") stop("Counts must be provided for empirical mode.")
 
     counts_mat <- as.matrix(counts)
+    validate_counts(counts_mat)
+    if (ncol(counts_mat) < 2L) stop("At least two samples are needed to estimate dispersion.")
     row_means <- pmax(rowMeans(counts_mat), 1e-6)
     row_vars <- matrixStats::rowVars(counts_mat)
     beta0_real <- log(row_means + 1)
@@ -93,7 +111,6 @@ make_playdough <- function(n_genes,
       runif(n_tail, min = 0.1, max = expression)
     ))
     beta0_g <- pmin(abs(combined), 10)
-    binding <- rbinom(n_guides, 1, p = guide_efficiency)
   }
 
   # gene-level effects
@@ -101,21 +118,25 @@ make_playdough <- function(n_genes,
   n_neg <- round(n_effects * (1 - p_positive))
   signs <- sample(c(rep(-1, n_neg), rep(1, n_effects - n_neg)))
 
+  guide_sd_input <- guide_sd
+  guide_sd <- numeric(n_genes)
+
   if (effect_mode == "fixed") {
     gene_effect[seq_len(n_effects)] <- log(fold_change) * signs
-    guide_sd <- rep(0, n_guides)
+    guide_sd[] <- 0
 
   } else if (effect_mode == "parametric") {
     gene_effect[seq_len(n_effects)] <- abs(rnorm(n_effects, gene_params$mu, gene_params$sd)) * signs
-    guide_sd <- rlnorm(n_effects, log(guide_sd), 0.25)
+    guide_sd[seq_len(n_effects)] <- stats::rlnorm(n_effects, log(guide_sd_input), 0.25)
 
   } else {
-    lfc <- log(row_means + 1) - median(log(row_means) + 1)
+    guide_sd[seq_len(n_effects)] <- guide_sd_input
+    lfc <- log1p(row_means) - median(log1p(row_means))
     if (!is.null(quantiles)) {
       q <- quantile(lfc, probs = quantiles, na.rm = TRUE)
       lfc <- lfc[lfc <= q[1] | lfc >= q[2]]
     }
-    gene_effect[seq_len(n_effects)] <- sample(lfc, n_effects, replace = TRUE)
+    gene_effect[seq_len(n_effects)] <- lfc[sample.int(length(lfc), n_effects, replace = TRUE)]
   }
 
   # guide-level effects
@@ -123,7 +144,7 @@ make_playdough <- function(n_genes,
   targeting_indices <- seq_len(n_genes * guides_per_gene)
 
   for (g in seq_len(n_effects)) {
-    guides_idx <- which(gene_map == g)
+    guides_idx <- (g - 1L) * guides_per_gene + seq_len(guides_per_gene)
     beta1_g[guides_idx] <- rnorm(length(guides_idx), mean = gene_effect[g], sd = guide_sd[g]) *
       binding[guides_idx]
   }
@@ -136,10 +157,10 @@ make_playdough <- function(n_genes,
   mu_mat[targeting_indices, treatment_indices] <- exp(
     beta0_g[targeting_indices] + beta1_g[targeting_indices]
   )
-  mu_mat <- mu_mat * matrix(size_factors, nrow = n_guides, ncol = n_samples, byrow = TRUE)
+  mu_mat <- sweep(mu_mat, 2, size_factors, "*")
 
   # dispersion
-  if (effect_mode != "empirical") {
+  if (is.null(counts)) {
     phi_g <- abs(disp_params$a + disp_params$b / rowMeans(mu_mat))
   }
 
@@ -163,7 +184,7 @@ make_playdough <- function(n_genes,
   if (n_ntc > 0) {
     pseudo_genes <- (n_genes + 1):max(guide_to_gene$gene)
     controls <- data.frame(
-      guides = guide_to_gene$sgRNA[guide_to_gene$gene %in% pseudo_genes],
+      guide = guide_to_gene$sgRNA[guide_to_gene$gene %in% pseudo_genes],
       index = which(guide_to_gene$gene %in% pseudo_genes)
     )
   } else {
@@ -184,8 +205,10 @@ make_playdough <- function(n_genes,
       beta0 = beta0_g,
       beta1 = beta1_g,
       mu = gene_effect,
-      phi = phi_g,
-      tau = c(guide_sd, rep(0, n_genes - n_effects)),
+      phi = phi_g, # historical name: NB overdispersion alpha, not Stan precision
+      alpha = phi_g,
+      precision = 1 / phi_g,
+      tau = guide_sd,
       sf = size_factors,
       disp_params = disp_params
     )

@@ -1,11 +1,11 @@
 data {
-    int<lower=0> n_guides;                          // number of guides
-    int<lower=0> n_genes;                           // number of genes
-    int<lower=0> n_samples;                         // number of samples
-    vector[n_samples] sf;                           // size factors (log-scale offset)
-    array[n_guides, n_samples] int y;               // observed counts
+    int<lower=1> n_guides;                          // number of guides
+    int<lower=1> n_genes;                           // number of genes
+    int<lower=1> n_samples;                         // number of samples
+    vector<lower=0>[n_samples] sf;                           // size factors (log-scale offset)
+    array[n_guides, n_samples] int<lower=0> y;               // observed counts
     vector[n_samples] x;                            // design vector (0 = control, 1 = treatment)
-    array[n_guides] int guide_to_gene;              // guide-to-gene mapping
+    array[n_guides] int<lower=1, upper=n_genes> guide_to_gene;              // guide-to-gene mapping
     vector[n_guides] beta0_hat;                     // log-normalized control counts per guide
 }
 
@@ -14,7 +14,7 @@ parameters {
     real<lower=0> sigma_beta0;                      // guide-level base expression SD
     vector[n_guides] beta0;                         // guide-level base expression
 
-    // gene-level treatment effects (horseshoe)
+    // gene-level treatment effects (half-normal global/local scales)
     real<lower=0> sigma;                            // global shrinkage
     vector<lower=0>[n_genes] lambda;                // local shrinkage
     vector[n_genes] z_mu;                           // gene-level effects (non-centered)
@@ -38,19 +38,22 @@ transformed parameters {
     // guide efficiency, constrained so mean within each gene = 1
     vector[n_guides] eff;
     {
-        vector[n_guides] eff_raw = exp(sigma_eff * z_eff);
-        vector[n_genes] sum_eff   = rep_vector(0, n_genes);
+        // Log-sum-exp preserves mean-one normalization without exp overflow.
+        vector[n_guides] log_eff = sigma_eff * z_eff;
+        vector[n_genes] log_sum_eff = rep_vector(negative_infinity(), n_genes);
         vector[n_genes] count_eff = rep_vector(0, n_genes);
-
         for (g in 1:n_guides) {
-            sum_eff[guide_to_gene[g]]   += eff_raw[g];
-            count_eff[guide_to_gene[g]] += 1;
+            {
+                int k = guide_to_gene[g];
+                log_sum_eff[k] = log_sum_exp(log_sum_eff[k], log_eff[g]);
+                count_eff[k] += 1;
+            }
         }
-
-        vector[n_genes] mean_eff = sum_eff ./ count_eff;
-
         for (g in 1:n_guides) {
-            eff[g] = eff_raw[g] / mean_eff[guide_to_gene[g]]
+            {
+                int k = guide_to_gene[g];
+                eff[g] = exp(log_eff[g] - log_sum_eff[k]) * count_eff[k];
+            }
         }
     }
 
@@ -63,7 +66,8 @@ transformed parameters {
         beta1[g] = mu[guide_to_gene[g]] * eff[g] + tau * z_beta1[g];
     }
 
-    // dispersion: trend + deviation (DESeq2-style)
+    // NB2 variance = mean + alpha * mean^2; Stan precision phi = 1 / alpha.
+    // Dispersion trend + deviation (DESeq2-style)
     vector[n_guides] log_trend = log(a + b * exp(-beta0_hat));
     vector<lower=0>[n_guides] alpha = exp(log_trend + sigma_phi * z_phi);
     vector<lower=0>[n_guides] phi = inv(alpha);
@@ -74,7 +78,7 @@ model {
     beta0 ~ normal(mean(beta0_hat), sigma_beta0);
     sigma_beta0 ~ normal(0, 1);
 
-    // gene-level effects (horseshoe)
+    // gene-level effects (half-normal global/local scales)
     sigma ~ normal(0, 1);
     lambda ~ normal(0, 1);
     z_mu ~ normal(0, 1);

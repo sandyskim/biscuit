@@ -2,7 +2,7 @@
 % Please edit documentation in R/helpers.R
 \name{compute_lfsr_from_csv}
 \alias{compute_lfsr_from_csv}
-\title{Compute local false discovery rate (lfdr) and local false sign rate (lfsr) for mu/beta1, adjusted by estimated null distribution}
+\title{Compute posterior ROPE and sign probabilities from CSV files}
 \usage{
 compute_lfsr_from_csv(
   csv_files,
@@ -13,11 +13,31 @@ compute_lfsr_from_csv(
 )
 }
 \arguments{
-\item{samples}{numeric vector of posterior samples}
+\item{csv_files}{CmdStan CSV files, one per chain.}
+
+\item{par_pattern}{Regular expression selecting CSV parameter names.}
+
+\item{stan_variables}{CSV column names.}
+
+\item{mu_ntc_col}{Optional null-center column.}
+
+\item{tau_ntc_col}{Optional nonnegative ROPE half-width column.}
 }
 \value{
-numeric between 0 and 1
+Data frame with parameter names and posterior probabilities.
 }
 \description{
-Compute local false discovery rate (lfdr) and local false sign rate (lfsr) for mu/beta1, adjusted by estimated null distribution
+Compute posterior ROPE and sign probabilities from CSV files
+}
+\details{
+Warmup is excluded. p_rope is the closed-ROPE probability; p_rope.pos
+  and p_rope.neg are probabilities of failing a positive or negative ROPE
+  claim. lfsr.pos and lfsr.neg are probabilities of a nonpositive or
+  nonnegative effect after subtracting mu_ntc_col when supplied. lfsr_zero
+  is the minimum of P(effect <= 0) and P(effect >= 0) for the uncentered
+  draws; lfsr_zero.pos and lfsr_zero.neg are these directional probabilities.
+  Exact zeros count against either sign. Without mu_ntc_col, the existing
+  and zero-centered LFSR columns are identical. Both are computed in the
+  same CSV pass. Without a half-width, ROPE columns are NA, because
+  a zero-width interval is not a useful discovery criterion for continuous effects.
 }
