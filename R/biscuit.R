@@ -100,10 +100,8 @@ fit_biscuit <- function(dough,
   }
 
   if (!nzchar(stan_file)) stop("Installed Stan model not found.")
-  # Compile a copy: installed package directories may be read-only.
-  model_copy <- file.path(output_dir, basename(stan_file))
-  if (!file.copy(stan_file, model_copy, overwrite = TRUE)) stop("Could not copy Stan model.")
-  mod <- cmdstanr::cmdstan_model(model_copy)
+  # Read the packaged source; keep the executable outside the package library.
+  mod <- cmdstanr::cmdstan_model(stan_file, dir = output_dir)
   output_path <- file.path(normalizePath(output_dir), "biscuit_output")
   chain_path <- file.path(output_path, "chains")
   dir.create(chain_path, recursive = TRUE, showWarnings = FALSE)
